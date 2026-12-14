@@ -153,6 +153,7 @@
     let streamingSessionId = "";
     let streamingStatus = "inactive";
     let streamingStopRequested = false;
+    let rewindHold = null;
     let playbackState = createPlaybackState();
     let currentCueIndex = -1;
     let sidepanelOpen = false;
@@ -647,6 +648,21 @@
       const video = activeVideoElement();
       return Number.isFinite(video?.currentTime) ? video.currentTime : 0;
     }
+    function holdAtStart(video) {
+      if (!video) return null;
+      const hold = { video, resumeTime: video.currentTime, wasPlaying: !video.paused };
+      video.pause();
+      video.currentTime = 0;
+      return hold;
+    }
+    function releaseHold(restart) {
+      const hold = rewindHold;
+      rewindHold = null;
+      if (!hold?.video.isConnected) return;
+      hold.video.currentTime = restart ? 0 : hold.resumeTime;
+      if (restart || hold.wasPlaying) hold.video.play().catch(() => {
+      });
+    }
     function streamIsActive() {
       return ["connecting", "capturing", "idle", "reconnecting", "stopping"].includes(streamingStatus);
     }
@@ -728,6 +744,7 @@
       updateRows(root);
       setStatus(root, "\u6B63\u5728\u5EFA\u7ACB\u89C6\u9891\u6D41\u5F0F\u8F6C\u5199\u2026");
       publishState();
+      rewindHold = holdAtStart(activeVideoElement());
       try {
         const data = await request({
           type: "start-video-capture",
@@ -747,6 +764,7 @@
         render();
       } catch (error) {
         if (activeVideoId !== requestedVideoId) return;
+        releaseHold(false);
         streamingStatus = "inactive";
         translationPending = false;
         setStatus(root, `\u65E0\u6CD5\u542F\u52A8\u6D41\u5F0F\u8F6C\u5199\uFF1A${error.message}`);
@@ -775,6 +793,8 @@
       const state = message.state;
       if (!state) return;
       streamingSessionId ||= message.sessionId;
+      if (rewindHold && state.ended) releaseHold(false);
+      else if (rewindHold && state.audioReady) releaseHold(true);
       streamingStatus = state.status || streamingStatus;
       streamingTranslationEngine = state.translationEngine || streamingTranslationEngine;
       captionSource = "streaming";
@@ -1036,6 +1056,7 @@ ${caption.text}${translation}`;
         streamingSessionId = "";
         streamingStatus = "inactive";
         streamingStopRequested = false;
+        rewindHold = null;
         streamingTranslationEngine = null;
         videoTranslationEngineOverride = null;
         resetGeneratedContent();
@@ -1108,7 +1129,7 @@ ${caption.text}${translation}`;
     });
     setInterval(refresh, 1200);
     setInterval(sampleVideoPlayback, 250);
-    window.addEventListener("unload", () => setPagePush(false));
+    window.addEventListener("pagehide", () => setPagePush(false));
     refresh();
   })();
 })();

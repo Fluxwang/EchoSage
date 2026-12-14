@@ -505,14 +505,19 @@
         console.error("\u8F6C\u5199\u8FDE\u63A5\u5EFA\u7ACB\u5931\u8D25:", err);
         handle({
           type: "socket-error",
-          error: { kind: err.authError ? "auth" : "network", message: err.message }
+          error: {
+            kind: err.authError ? "auth" : "network",
+            message: err.message
+          }
         });
       });
     } else if (command.type === "translate") {
       translateTurn(command.turnIndex, command.text);
     } else if (command.type === "close-socket") {
       if (command.reason === "idle") {
-        reportStatus("\u{1F4A4} \u5F85\u673A\u4E2D\uFF1A\u8FDE\u7EED 60 \u79D2\u672A\u68C0\u6D4B\u5230\u8BED\u97F3\uFF0C\u5DF2\u6682\u505C\u4E0A\u4F20\uFF08\u4E0D\u518D\u8BA1\u8D39\uFF09\u3002\u6709\u58F0\u97F3\u4F1A\u81EA\u52A8\u6062\u590D\u3002");
+        reportStatus(
+          "\u{1F4A4} \u5F85\u673A\u4E2D\uFF1A\u8FDE\u7EED 60 \u79D2\u672A\u68C0\u6D4B\u5230\u8BED\u97F3\uFF0C\u5DF2\u6682\u505C\u4E0A\u4F20\uFF08\u4E0D\u518D\u8BA1\u8D39\uFF09\u3002\u6709\u58F0\u97F3\u4F1A\u81EA\u52A8\u6062\u590D\u3002"
+        );
       }
       closeAsrSocket();
     } else if (command.type === "translation-degraded") {
@@ -548,7 +553,8 @@
     if (message.type === "start-capture") {
       apiKey = message.apiKey;
       const startingFreshSession = sessionState.status === "inactive";
-      if (startingFreshSession) sourceLanguage = message.sourceLanguage ?? DEFAULT_SOURCE_LANGUAGE;
+      if (startingFreshSession)
+        sourceLanguage = message.sourceLanguage ?? DEFAULT_SOURCE_LANGUAGE;
       const commands = handle({
         type: "user-start",
         streamId: message.streamId,
@@ -588,7 +594,11 @@
       sendResponse(videoSessions.get(message.sessionId)?.snapshot() ?? null);
       return;
     } else if (message.type === "translate-video-units") {
-      translateVideoUnits(message.units, message.sourceLanguage).then((translations) => sendResponse({ ok: true, data: { translations } })).catch((error) => sendResponse({ ok: false, error: error.message || "\u672C\u5730\u7FFB\u8BD1\u5931\u8D25\u3002" }));
+      translateVideoUnits(message.units, message.sourceLanguage).then(
+        (translations) => sendResponse({ ok: true, data: { translations } })
+      ).catch(
+        (error) => sendResponse({ ok: false, error: error.message || "\u672C\u5730\u7FFB\u8BD1\u5931\u8D25\u3002" })
+      );
       return true;
     }
   });
@@ -596,13 +606,7 @@
     chrome.runtime.sendMessage({ type: "capture-status", status });
   }
   async function startCapture(streamId) {
-    const ready = await ensureTranslatorReady();
-    if (!ready) {
-      const err = new Error("\u7FFB\u8BD1\u6A21\u578B\u672A\u5C31\u7EEA");
-      err.blocked = true;
-      throw err;
-    }
-    mediaStream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         mandatory: {
           chromeMediaSource: "tab",
@@ -611,15 +615,29 @@
       },
       video: false
     });
-    const track = mediaStream.getAudioTracks()[0];
-    console.log("[EchoSage] audio track:", track && {
-      label: track.label,
-      enabled: track.enabled,
-      muted: track.muted,
-      readyState: track.readyState
-    });
-    track.addEventListener("mute", () => console.log("[EchoSage] \u26A0\uFE0F track \u4E8B\u4EF6: mute\uFF08\u6D41\u53D8\u9759\u97F3\uFF09"));
-    track.addEventListener("unmute", () => console.log("[EchoSage] track \u4E8B\u4EF6: unmute"));
+    if (sessionState.status === "inactive") {
+      stream.getTracks().forEach((track2) => track2.stop());
+      return;
+    }
+    mediaStream = stream;
+    const track = stream.getAudioTracks()[0];
+    console.log(
+      "[EchoSage] audio track:",
+      track && {
+        label: track.label,
+        enabled: track.enabled,
+        muted: track.muted,
+        readyState: track.readyState
+      }
+    );
+    track.addEventListener(
+      "mute",
+      () => console.log("[EchoSage] \u26A0\uFE0F track \u4E8B\u4EF6: mute\uFF08\u6D41\u53D8\u9759\u97F3\uFF09")
+    );
+    track.addEventListener(
+      "unmute",
+      () => console.log("[EchoSage] track \u4E8B\u4EF6: unmute")
+    );
     track.addEventListener("ended", () => {
       console.log("[EchoSage] track \u4E8B\u4EF6: ended\uFF08\u6D41\u5DF2\u7ED3\u675F\uFF09");
       handle({ type: "audio-track-ended" });
@@ -629,6 +647,13 @@
       await playbackContext.resume();
     }
     playbackContext.createMediaStreamSource(mediaStream).connect(playbackContext.destination);
+    const ready = await ensureTranslatorReady(stream);
+    if (mediaStream !== stream) return;
+    if (!ready) {
+      const err = new Error("\u7FFB\u8BD1\u6A21\u578B\u672A\u5C31\u7EEA");
+      err.blocked = true;
+      throw err;
+    }
     asrContext = new AudioContext({ sampleRate: 16e3 });
     if (asrContext.state === "suspended") {
       await asrContext.resume();
@@ -709,13 +734,16 @@
   function languagePair() {
     return { sourceLanguage, targetLanguage: TARGET_LANGUAGE };
   }
-  async function ensureTranslatorReady() {
+  async function ensureTranslatorReady(stream) {
     if (!("Translator" in self)) {
-      reportBlocked("\u5F53\u524D\u6D4F\u89C8\u5668\u4E0D\u652F\u6301\u5185\u7F6E\u7FFB\u8BD1\uFF0C\u65E0\u6CD5\u505A\u4E2D\u6587\u7FFB\u8BD1\u3002\u53EF\u7528\uFF1AChrome 138+ / Edge 148+\u3002");
+      reportBlocked(
+        "\u5F53\u524D\u6D4F\u89C8\u5668\u4E0D\u652F\u6301\u5185\u7F6E\u7FFB\u8BD1\uFF0C\u65E0\u6CD5\u505A\u4E2D\u6587\u7FFB\u8BD1\u3002\u53EF\u7528\uFF1AChrome 138+ / Edge 148+\u3002"
+      );
       return false;
     }
     const pair = languagePair();
     const availability = await Translator.availability(pair);
+    if (mediaStream !== stream) return false;
     if (availability !== "available") {
       reportBlocked(
         `\u7FFB\u8BD1\u6A21\u578B\u672A\u5C31\u7EEA\uFF08\u53EF\u80FD\u672A\u4E0B\u8F7D\u6216\u88AB\u6E05\u7406\uFF09\u3002\u8BF7\u5230\u6269\u5C55\u8BBE\u7F6E\u9875\u4E0B\u8F7D\u5F53\u524D\u8BED\u8A00\u5BF9\uFF08${sourceLanguage}\u2192${TARGET_LANGUAGE}\uFF09\u540E\u518D\u5F00\u59CB\u3002`
@@ -723,11 +751,18 @@
       return false;
     }
     try {
-      translator = await Translator.create(pair);
+      const instance = await Translator.create(pair);
+      if (mediaStream !== stream) {
+        instance.destroy();
+        return false;
+      }
+      translator = instance;
       return true;
     } catch (err) {
       console.error("\u521B\u5EFA\u7FFB\u8BD1\u5668\u5931\u8D25:", err);
-      reportBlocked(`\u521B\u5EFA\u7FFB\u8BD1\u5668\u5931\u8D25\uFF1A${err.name}: ${err.message}\u3002\u53EF\u5C1D\u8BD5\u91CD\u542F\u6D4F\u89C8\u5668\u6216\u5230\u8BBE\u7F6E\u9875\u91CD\u65B0\u4E0B\u8F7D\u6A21\u578B\u3002`);
+      reportBlocked(
+        `\u521B\u5EFA\u7FFB\u8BD1\u5668\u5931\u8D25\uFF1A${err.name}: ${err.message}\u3002\u53EF\u5C1D\u8BD5\u91CD\u542F\u6D4F\u89C8\u5668\u6216\u5230\u8BBE\u7F6E\u9875\u91CD\u65B0\u4E0B\u8F7D\u6A21\u578B\u3002`
+      );
       return false;
     }
   }
@@ -740,7 +775,9 @@
   async function translateVideoUnits(units, requestedSourceLanguage) {
     if (!Array.isArray(units) || units.length === 0) return [];
     if (!("Translator" in self)) {
-      throw new Error("\u5F53\u524D\u6D4F\u89C8\u5668\u4E0D\u652F\u6301\u5185\u7F6E\u7FFB\u8BD1\u3002\u8BF7\u4F7F\u7528 Chrome 138+ \u6216 Edge 148+\u3002");
+      throw new Error(
+        "\u5F53\u524D\u6D4F\u89C8\u5668\u4E0D\u652F\u6301\u5185\u7F6E\u7FFB\u8BD1\u3002\u8BF7\u4F7F\u7528 Chrome 138+ \u6216 Edge 148+\u3002"
+      );
     }
     const pair = {
       sourceLanguage: requestedSourceLanguage || DEFAULT_SOURCE_LANGUAGE,
@@ -748,7 +785,9 @@
     };
     const availability = await Translator.availability(pair);
     if (availability !== "available") {
-      throw new Error("\u5F53\u524D\u8BED\u8A00\u5BF9\u7684\u672C\u5730\u7FFB\u8BD1\u6A21\u578B\u672A\u5C31\u7EEA\u3002\u8BF7\u5230\u8BBE\u7F6E\u9875\u4E0B\u8F7D\u6A21\u578B\u540E\u91CD\u8BD5\u3002");
+      throw new Error(
+        "\u5F53\u524D\u8BED\u8A00\u5BF9\u7684\u672C\u5730\u7FFB\u8BD1\u6A21\u578B\u672A\u5C31\u7EEA\u3002\u8BF7\u5230\u8BBE\u7F6E\u9875\u4E0B\u8F7D\u6A21\u578B\u540E\u91CD\u8BD5\u3002"
+      );
     }
     let videoTranslator;
     try {
@@ -780,7 +819,11 @@
     }
   }
   function reportBlocked(message) {
-    chrome.runtime.sendMessage({ type: "capture-blocked", reason: "translator-unavailable", message }).catch(() => {
+    chrome.runtime.sendMessage({
+      type: "capture-blocked",
+      reason: "translator-unavailable",
+      message
+    }).catch(() => {
     });
   }
   async function openAsrSocket() {
@@ -837,9 +880,16 @@
         reportTranscript();
       } else if (msg.type === "Error") {
         const kind = classifyAsrError(msg.error_code);
-        handle({ type: "socket-error", error: { kind, code: msg.error_code, message: msg.error } });
+        handle({
+          type: "socket-error",
+          error: { kind, code: msg.error_code, message: msg.error }
+        });
         if (kind === "auth") {
-          console.error("[EchoSage] \u8F6C\u5199\u670D\u52A1\u62A5\u9519\uFF08\u7EC8\u6B62\u7C7B\uFF09:", msg.error_code, msg.error);
+          console.error(
+            "[EchoSage] \u8F6C\u5199\u670D\u52A1\u62A5\u9519\uFF08\u7EC8\u6B62\u7C7B\uFF09:",
+            msg.error_code,
+            msg.error
+          );
         }
       } else if (msg.type === "Termination") {
         handle({ type: "socket-close" });
@@ -867,8 +917,11 @@
   function reportTranscript() {
     const state = {
       subtitle: sessionState.turns,
+      // 已定稿的双语字幕
       partial: sessionState.partial,
+      // 正在说、还没说完的实时滚动文本
       phase: sessionState.status,
+      // 当前相位: capturing / idle /reconnecting / inavtive
       translationDegraded: sessionState.translationDegraded
     };
     chrome.runtime.sendMessage({ type: "subtitle-relay", state }).catch(() => {
@@ -954,13 +1007,17 @@
           console.error("\u89C6\u9891\u8F6C\u5199\u8FDE\u63A5\u5EFA\u7ACB\u5931\u8D25:", error);
           this.handle({
             type: "socket-error",
-            error: { kind: error.authError ? "auth" : "network", message: error.message }
+            error: {
+              kind: error.authError ? "auth" : "network",
+              message: error.message
+            }
           });
         });
       } else if (command.type === "close-socket") {
         this.closeSocket();
       } else if (command.type === "send-audio") {
-        if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(command.chunk);
+        if (this.socket?.readyState === WebSocket.OPEN)
+          this.socket.send(command.chunk);
       } else if (command.type === "translate") {
         this.translateTurn(command.turnIndex, command.text);
       } else if (command.type === "batch-translate") {
@@ -994,8 +1051,12 @@
         translationDegraded: Boolean(this.state.translationDegraded),
         translationError: this.translationError || this.state.translationError || "",
         pendingBatchCount: this.state.pendingBatch?.length ?? 0,
-        records: (this.state.translationRecords ?? []).map((record) => ({ ...record })),
+        records: (this.state.translationRecords ?? []).map((record) => ({
+          ...record
+        })),
         sessionSeconds: this.state.sessionSeconds ?? 0,
+        // 音频图已接上：页面据此才从开头放视频，之前播出的声音录不到
+        audioReady: Boolean(this.asrChunkNode),
         ...extra
       };
     }
@@ -1017,7 +1078,6 @@
       this.handle({ type: "capture-failed" });
     }
     async startCapture() {
-      if (this.state.translationEngine === "builtin") await this.ensureTranslator();
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           mandatory: {
@@ -1033,13 +1093,26 @@
       }
       this.mediaStream = stream;
       const track = stream.getAudioTracks()[0];
-      track?.addEventListener("ended", () => this.handle({ type: "audio-track-ended" }));
+      track?.addEventListener(
+        "ended",
+        () => this.handle({ type: "audio-track-ended" })
+      );
       this.playbackContext = new AudioContext();
-      if (this.playbackContext.state === "suspended") await this.playbackContext.resume();
+      if (this.playbackContext.state === "suspended")
+        await this.playbackContext.resume();
       this.playbackContext.createMediaStreamSource(stream).connect(this.playbackContext.destination);
+      if (this.state.translationEngine === "builtin") {
+        await this.ensureTranslator();
+        if (this.state.status === "inactive") {
+          this.releaseTranslator();
+          return;
+        }
+      }
       this.asrContext = new AudioContext({ sampleRate: 16e3 });
       if (this.asrContext.state === "suspended") await this.asrContext.resume();
-      await this.asrContext.audioWorklet.addModule(chrome.runtime.getURL("dist/asr-worklet.js"));
+      await this.asrContext.audioWorklet.addModule(
+        chrome.runtime.getURL("dist/asr-worklet.js")
+      );
       if (this.state.status === "inactive") {
         this.releaseAudio();
         return;
@@ -1083,7 +1156,10 @@
     }
     startTickTimer() {
       if (this.tickTimerId) return;
-      this.tickTimerId = setInterval(() => this.handle({ type: "tick", dtSeconds: 1 }), 1e3);
+      this.tickTimerId = setInterval(
+        () => this.handle({ type: "tick", dtSeconds: 1 }),
+        1e3
+      );
     }
     stopTickTimer() {
       if (!this.tickTimerId) return;
@@ -1093,12 +1169,19 @@
     async ensureTranslator() {
       if (this.translator) return this.translator;
       if (!("Translator" in self)) {
-        throw new Error("\u5F53\u524D\u6D4F\u89C8\u5668\u4E0D\u652F\u6301\u5185\u7F6E\u7FFB\u8BD1\u3002\u8BF7\u4F7F\u7528 Chrome 138+ \u6216 Edge 148+\u3002");
+        throw new Error(
+          "\u5F53\u524D\u6D4F\u89C8\u5668\u4E0D\u652F\u6301\u5185\u7F6E\u7FFB\u8BD1\u3002\u8BF7\u4F7F\u7528 Chrome 138+ \u6216 Edge 148+\u3002"
+        );
       }
-      const pair = { sourceLanguage: this.sourceLanguage, targetLanguage: TARGET_LANGUAGE };
+      const pair = {
+        sourceLanguage: this.sourceLanguage,
+        targetLanguage: TARGET_LANGUAGE
+      };
       const availability = await Translator.availability(pair);
       if (availability !== "available") {
-        throw new Error("\u5F53\u524D\u8BED\u8A00\u5BF9\u7684\u672C\u5730\u7FFB\u8BD1\u6A21\u578B\u672A\u5C31\u7EEA\u3002\u8BF7\u5230\u8BBE\u7F6E\u9875\u4E0B\u8F7D\u6A21\u578B\u540E\u91CD\u8BD5\u3002");
+        throw new Error(
+          "\u5F53\u524D\u8BED\u8A00\u5BF9\u7684\u672C\u5730\u7FFB\u8BD1\u6A21\u578B\u672A\u5C31\u7EEA\u3002\u8BF7\u5230\u8BBE\u7F6E\u9875\u4E0B\u8F7D\u6A21\u578B\u540E\u91CD\u8BD5\u3002"
+        );
       }
       this.translator = await Translator.create(pair);
       return this.translator;
@@ -1115,7 +1198,10 @@
         this.handle({ type: "translation-done", turnIndex, text: translation });
       } catch (error) {
         this.translationError = error?.message || "\u672C\u5730\u7FFB\u8BD1\u5931\u8D25\u3002";
-        this.handle({ type: "translation-failed", error: { message: this.translationError } });
+        this.handle({
+          type: "translation-failed",
+          error: { message: this.translationError }
+        });
       }
     }
     requestBatchTranslation(units) {
@@ -1143,12 +1229,16 @@
     scheduleCleanup() {
       if (this.cleanupTimerId) return;
       this.cleanupTimerId = setTimeout(() => {
-        if (videoSessions.get(this.sessionId) === this) videoSessions.delete(this.sessionId);
+        if (videoSessions.get(this.sessionId) === this)
+          videoSessions.delete(this.sessionId);
       }, 10 * 6e4);
     }
     async openSocket() {
-      if (!this.apiKey) throw new Error("\u5C1A\u672A\u914D\u7F6E AssemblyAI Key\uFF0C\u8BF7\u5230\u8BBE\u7F6E\u9875\u586B\u5199\u3002");
-      const response = await fetch(TOKEN_ENDPOINT, { headers: { Authorization: this.apiKey } });
+      if (!this.apiKey)
+        throw new Error("\u5C1A\u672A\u914D\u7F6E AssemblyAI Key\uFF0C\u8BF7\u5230\u8BBE\u7F6E\u9875\u586B\u5199\u3002");
+      const response = await fetch(TOKEN_ENDPOINT, {
+        headers: { Authorization: this.apiKey }
+      });
       if (!response.ok) {
         const error = new Error(`\u6362\u53D6\u4E34\u65F6 token \u5931\u8D25\uFF08HTTP ${response.status}\uFF09`);
         error.authError = response.status === 401 || response.status === 403;
@@ -1162,7 +1252,9 @@
         speech_model: "universal-3-5-pro",
         language_codes: JSON.stringify([this.sourceLanguage])
       });
-      const socket = new WebSocket(`wss://streaming.assemblyai.com/v3/ws?${params.toString()}`);
+      const socket = new WebSocket(
+        `wss://streaming.assemblyai.com/v3/ws?${params.toString()}`
+      );
       this.socket = socket;
       if (this.state.status !== "capturing") {
         this.socket = null;
@@ -1204,7 +1296,9 @@
         if (wasCurrent) this.socket = null;
         if (!wasCurrent && this.socket) return;
         const kind = classifyAsrError(event.code);
-        this.handle(kind === "auth" ? { type: "socket-error", error: { kind, code: event.code } } : { type: "socket-close" });
+        this.handle(
+          kind === "auth" ? { type: "socket-error", error: { kind, code: event.code } } : { type: "socket-close" }
+        );
       };
     }
     closeSocket() {

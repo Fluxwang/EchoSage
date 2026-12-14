@@ -65,7 +65,7 @@ function dispatch(event) {
     // 变化本身就要让 popup 知道——否则到第一次重连前 popup 都是聋的
     if (sessionState.status === "reconnecting") {
       reportStatus(
-        `🔄 连接中断，自动重连中（已重试 ${sessionState.reconnectAttempts} 次，最多 5 次）…`
+        `🔄 连接中断，自动重连中（已重试 ${sessionState.reconnectAttempts} 次，最多 5 次）…`,
       );
     }
     // 相位变化（capturing/idle/reconnecting）要尽快让浮层知道——话轮消息
@@ -108,7 +108,10 @@ function executeCommand(command) {
       console.error("转写连接建立失败:", err);
       handle({
         type: "socket-error",
-        error: { kind: err.authError ? "auth" : "network", message: err.message },
+        error: {
+          kind: err.authError ? "auth" : "network",
+          message: err.message,
+        },
       });
     });
   } else if (command.type === "translate") {
@@ -116,7 +119,9 @@ function executeCommand(command) {
     translateTurn(command.turnIndex, command.text);
   } else if (command.type === "close-socket") {
     if (command.reason === "idle") {
-      reportStatus("💤 待机中：连续 60 秒未检测到语音，已暂停上传（不再计费）。有声音会自动恢复。");
+      reportStatus(
+        "💤 待机中：连续 60 秒未检测到语音，已暂停上传（不再计费）。有声音会自动恢复。",
+      );
     }
     closeAsrSocket();
   } else if (command.type === "translation-degraded") {
@@ -153,7 +158,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({
       liveStatus: sessionState.status,
       videoActive: [...videoSessions.values()].some((session) =>
-        activeStatuses.has(session.state.status)
+        activeStatuses.has(session.state.status),
       ),
     });
     return;
@@ -165,7 +170,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // 所以语言也必须在 dispatch 前写好；否则异步建翻译器或 WebSocket 会
     // 错用上一场会话（或默认）的语言。
     const startingFreshSession = sessionState.status === "inactive";
-    if (startingFreshSession) sourceLanguage = message.sourceLanguage ?? DEFAULT_SOURCE_LANGUAGE;
+    if (startingFreshSession)
+      sourceLanguage = message.sourceLanguage ?? DEFAULT_SOURCE_LANGUAGE;
     // dispatch 必须留在同步调用栈里（见文件头注释）：inactive→capturing 的
     // 转移要发生在任何 await 之前，否则并发重复 start 的保护退化。
     // 翻译模型就绪检查在 start-capture 指令的执行里做，失败走 capture-failed。
@@ -197,11 +203,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ ok: true });
     return;
   } else if (message.type === "set-video-translation-engine") {
-    videoSessions.get(message.sessionId)?.setTranslationEngine(message.translationEngine);
+    videoSessions
+      .get(message.sessionId)
+      ?.setTranslationEngine(message.translationEngine);
     sendResponse({ ok: true });
     return;
   } else if (message.type === "complete-video-batch-translation") {
-    videoSessions.get(message.sessionId)?.completeBatchTranslation(message.translations);
+    videoSessions
+      .get(message.sessionId)
+      ?.completeBatchTranslation(message.translations);
     sendResponse({ ok: true });
     return;
   } else if (message.type === "get-video-state") {
@@ -212,8 +222,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // Translator，不能复用或改写直播会话的 translator/sourceLanguage——两个
     // 场景可能同时运行，而且各自选中的源语言也可能不同。
     translateVideoUnits(message.units, message.sourceLanguage)
-      .then((translations) => sendResponse({ ok: true, data: { translations } }))
-      .catch((error) => sendResponse({ ok: false, error: error.message || "本地翻译失败。" }));
+      .then((translations) =>
+        sendResponse({ ok: true, data: { translations } }),
+      )
+      .catch((error) =>
+        sendResponse({ ok: false, error: error.message || "本地翻译失败。" }),
+      );
     return true;
   }
 });
@@ -229,18 +243,8 @@ async function startCapture(streamId) {
   // 调用栈里完成 inactive → capturing 转移，所以本函数不会重入——否则
   // 同一个 tab 会被捕获两次、建出两套音频图。
 
-  // 每次启动都检查翻译模型是否就绪（ADR-0004：模型可能被用户卸载或被
-  // 系统清理，不是一次性的引导步骤）。未就绪必须拦住并引导去设置页
-  // 下载——offscreen 永远触发不了下载（无用户手势）。blocked 标记让
-  // 外层 catch 知道引导消息已发出、不再重复报"捕获失败"。
-  const ready = await ensureTranslatorReady();
-  if (!ready) {
-    const err = new Error("翻译模型未就绪");
-    err.blocked = true;
-    throw err;
-  }
-
-  mediaStream = await navigator.mediaDevices.getUserMedia({
+  // streamId 只能用一次，几秒就过期。先消费并恢复原声，再等本地模型加载。
+  const stream = await navigator.mediaDevices.getUserMedia({
     audio: {
       mandatory: {
         chromeMediaSource: "tab",
@@ -250,19 +254,31 @@ async function startCapture(streamId) {
     video: false,
   });
 
-  const track = mediaStream.getAudioTracks()[0];
-  console.log("[EchoSage] audio track:", track && {
-    label: track.label,
-    enabled: track.enabled,
-    muted: track.muted,
-    readyState: track.readyState,
-  });
+  if (sessionState.status === "inactive") {
+    stream.getTracks().forEach((track) => track.stop());
+    return;
+  }
+  mediaStream = stream;
+  const track = stream.getAudioTracks()[0];
+  console.log(
+    "[EchoSage] audio track:",
+    track && {
+      label: track.label,
+      enabled: track.enabled,
+      muted: track.muted,
+      readyState: track.readyState,
+    },
+  );
 
   // track 在启动后是否会偷偷变哑/结束。ended 不是日志事件：用户关掉了
   // 被捕获的标签页或直播断流——继续持有连接是纯粹浪费（ADR-0005），
   // 必须触发完整停止
-  track.addEventListener("mute", () => console.log("[EchoSage] ⚠️ track 事件: mute（流变静音）"));
-  track.addEventListener("unmute", () => console.log("[EchoSage] track 事件: unmute"));
+  track.addEventListener("mute", () =>
+    console.log("[EchoSage] ⚠️ track 事件: mute（流变静音）"),
+  );
+  track.addEventListener("unmute", () =>
+    console.log("[EchoSage] track 事件: unmute"),
+  );
   track.addEventListener("ended", () => {
     console.log("[EchoSage] track 事件: ended（流已结束）");
     handle({ type: "audio-track-ended" });
@@ -282,6 +298,18 @@ async function startCapture(streamId) {
     .createMediaStreamSource(mediaStream)
     .connect(playbackContext.destination);
 
+  // 每次启动都检查翻译模型是否就绪（ADR-0004：模型可能被用户卸载或被
+  // 系统清理，不是一次性的引导步骤）。未就绪必须拦住并引导去设置页
+  // 下载——offscreen 永远触发不了下载（无用户手势）。blocked 标记让
+  // 外层 catch 知道引导消息已发出、不再重复报"捕获失败"。
+  const ready = await ensureTranslatorReady(stream);
+  if (mediaStream !== stream) return;
+  if (!ready) {
+    const err = new Error("翻译模型未就绪");
+    err.blocked = true;
+    throw err;
+  }
+
   // 转写链路：16kHz，source → AudioWorklet → gain(0) → destination。
   // worklet 产出 PCM16 音频块；数值逻辑（降混/夹逼/累积/RMS）全部在
   // core/audio.js，这里只接线。末端的 gain(0) 不是可选项：Web Audio 是
@@ -292,7 +320,7 @@ async function startCapture(streamId) {
     await asrContext.resume();
   }
   await asrContext.audioWorklet.addModule(
-    chrome.runtime.getURL("dist/asr-worklet.js")
+    chrome.runtime.getURL("dist/asr-worklet.js"),
   );
   asrChunkNode = new AudioWorkletNode(asrContext, "asr-chunker");
   asrChunkNode.port.onmessage = (event) => {
@@ -304,7 +332,7 @@ async function startCapture(streamId) {
       const volumePercent = rmsToVolumePercent(rms);
       reportStatus(
         `🔊 音量: ${"█".repeat(Math.round(volumePercent / 5))} ${volumePercent}%` +
-          `｜已产出音频块 #${sessionState.chunkCount}`
+          `｜已产出音频块 #${sessionState.chunkCount}`,
       );
     }
   };
@@ -396,26 +424,37 @@ function languagePair() {
 // 启动捕获的前置检查：availability() 必须是 available。downloadable /
 // downloading 状态下 create() 需要用户手势，offscreen 永远拿不到——
 // 拦住并引导用户去设置页（那里有带手势的下载按钮）。
-async function ensureTranslatorReady() {
+async function ensureTranslatorReady(stream) {
   if (!("Translator" in self)) {
-    reportBlocked("当前浏览器不支持内置翻译，无法做中文翻译。可用：Chrome 138+ / Edge 148+。");
+    reportBlocked(
+      "当前浏览器不支持内置翻译，无法做中文翻译。可用：Chrome 138+ / Edge 148+。",
+    );
     return false;
   }
   const pair = languagePair();
   const availability = await Translator.availability(pair);
+  if (mediaStream !== stream) return false;
   if (availability !== "available") {
     reportBlocked(
-      `翻译模型未就绪（可能未下载或被清理）。请到扩展设置页下载当前语言对（${sourceLanguage}→${TARGET_LANGUAGE}）后再开始。`
+      `翻译模型未就绪（可能未下载或被清理）。请到扩展设置页下载当前语言对（${sourceLanguage}→${TARGET_LANGUAGE}）后再开始。`,
     );
     return false;
   }
   try {
     // 就绪状态下无需用户手势（ADR-0004 实测结论）；实例留到会话结束销毁
-    translator = await Translator.create(pair);
+    const instance = await Translator.create(pair);
+    // 加载期间可能已停止或重新开始，旧会话不能覆盖新会话的翻译器。
+    if (mediaStream !== stream) {
+      instance.destroy();
+      return false;
+    }
+    translator = instance;
     return true;
   } catch (err) {
     console.error("创建翻译器失败:", err);
-    reportBlocked(`创建翻译器失败：${err.name}: ${err.message}。可尝试重启浏览器或到设置页重新下载模型。`);
+    reportBlocked(
+      `创建翻译器失败：${err.name}: ${err.message}。可尝试重启浏览器或到设置页重新下载模型。`,
+    );
     return false;
   }
 }
@@ -430,7 +469,9 @@ function releaseTranslator() {
 async function translateVideoUnits(units, requestedSourceLanguage) {
   if (!Array.isArray(units) || units.length === 0) return [];
   if (!("Translator" in self)) {
-    throw new Error("当前浏览器不支持内置翻译。请使用 Chrome 138+ 或 Edge 148+。");
+    throw new Error(
+      "当前浏览器不支持内置翻译。请使用 Chrome 138+ 或 Edge 148+。",
+    );
   }
 
   const pair = {
@@ -439,7 +480,9 @@ async function translateVideoUnits(units, requestedSourceLanguage) {
   };
   const availability = await Translator.availability(pair);
   if (availability !== "available") {
-    throw new Error("当前语言对的本地翻译模型未就绪。请到设置页下载模型后重试。");
+    throw new Error(
+      "当前语言对的本地翻译模型未就绪。请到设置页下载模型后重试。",
+    );
   }
 
   let videoTranslator;
@@ -477,7 +520,11 @@ async function translateTurn(turnIndex, text) {
 
 function reportBlocked(message) {
   chrome.runtime
-    .sendMessage({ type: "capture-blocked", reason: "translator-unavailable", message })
+    .sendMessage({
+      type: "capture-blocked",
+      reason: "translator-unavailable",
+      message,
+    })
     .catch(() => {});
 }
 
@@ -514,7 +561,7 @@ async function openAsrSocket() {
     language_codes: JSON.stringify([sourceLanguage]),
   });
   const socket = new WebSocket(
-    `wss://streaming.assemblyai.com/v3/ws?${params.toString()}`
+    `wss://streaming.assemblyai.com/v3/ws?${params.toString()}`,
   );
   asrSocket = socket;
 
@@ -554,9 +601,16 @@ async function openAsrSocket() {
       // 分类（鉴权类立即终止 / 网络类退避），随后的 close 由 reducer 的
       // 期望标记吸收，不会二次触发重连
       const kind = classifyAsrError(msg.error_code);
-      handle({ type: "socket-error", error: { kind, code: msg.error_code, message: msg.error } });
+      handle({
+        type: "socket-error",
+        error: { kind, code: msg.error_code, message: msg.error },
+      });
       if (kind === "auth") {
-        console.error("[EchoSage] 转写服务报错（终止类）:", msg.error_code, msg.error);
+        console.error(
+          "[EchoSage] 转写服务报错（终止类）:",
+          msg.error_code,
+          msg.error,
+        );
       }
     } else if (msg.type === "Termination") {
       // 会话被服务端正常收尾（含我方主动 Terminate 之后）
@@ -594,14 +648,14 @@ function reportTranscript() {
   // 的浮层。popup 的调试视图走同一条数据。
   // turns 就是字幕窗口（最近 SUBTITLE_HISTORY 条，ticket 06 起与字幕同窗）
   const state = {
-    subtitle: sessionState.turns,
-    partial: sessionState.partial,
-    phase: sessionState.status,
+    subtitle: sessionState.turns, // 已定稿的双语字幕
+    partial: sessionState.partial, // 正在说、还没说完的实时滚动文本
+    phase: sessionState.status, // 当前相位: capturing / idle /reconnecting / inavtive
     translationDegraded: sessionState.translationDegraded,
   };
-  chrome.runtime
-    .sendMessage({ type: "subtitle-relay", state })
-    .catch(() => {});
+  // 发给 background 中继 -> 最终送到网页里的字幕浮层(content-overlay.js)
+  chrome.runtime.sendMessage({ type: "subtitle-relay", state }).catch(() => {});
+  // 之间广播给 popup.js 的转写预览区
   chrome.runtime
     .sendMessage({
       type: "transcript-update",
@@ -661,7 +715,10 @@ class VideoCaptureSession {
 
   stop(reason = "user-stop") {
     this.handle({
-      type: reason === "video-playthrough" ? "video-playthrough-complete" : "user-stop",
+      type:
+        reason === "video-playthrough"
+          ? "video-playthrough-complete"
+          : "user-stop",
     });
   }
 
@@ -683,7 +740,10 @@ class VideoCaptureSession {
 
     // 64ms 一个 audio-chunk，不能每块都把完整字幕账本发回页面；话轮、译文、
     // 相位变化和用户操作才是 UI 需要的状态边界。
-    if (event.type !== "audio-chunk" && event.type !== "tick" || priorStatus !== this.state.status) {
+    if (
+      (event.type !== "audio-chunk" && event.type !== "tick") ||
+      priorStatus !== this.state.status
+    ) {
       this.emitState();
     }
     for (const command of result.commands) this.execute(command);
@@ -700,13 +760,17 @@ class VideoCaptureSession {
         console.error("视频转写连接建立失败:", error);
         this.handle({
           type: "socket-error",
-          error: { kind: error.authError ? "auth" : "network", message: error.message },
+          error: {
+            kind: error.authError ? "auth" : "network",
+            message: error.message,
+          },
         });
       });
     } else if (command.type === "close-socket") {
       this.closeSocket();
     } else if (command.type === "send-audio") {
-      if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(command.chunk);
+      if (this.socket?.readyState === WebSocket.OPEN)
+        this.socket.send(command.chunk);
     } else if (command.type === "translate") {
       this.translateTurn(command.turnIndex, command.text);
     } else if (command.type === "batch-translate") {
@@ -717,14 +781,16 @@ class VideoCaptureSession {
     } else if (command.type === "session-ended") {
       this.stopTickTimer();
       this.emitState({ ended: true, reason: command.reason });
-      chrome.runtime.sendMessage({
-        type: "video-asr-session-ended",
-        sessionId: this.sessionId,
-        tabId: this.tabId,
-        videoId: this.videoId,
-        reason: command.reason,
-      }).catch(() => {});
-      if (!(this.state.pendingBatch?.length)) this.scheduleCleanup();
+      chrome.runtime
+        .sendMessage({
+          type: "video-asr-session-ended",
+          sessionId: this.sessionId,
+          tabId: this.tabId,
+          videoId: this.videoId,
+          reason: command.reason,
+        })
+        .catch(() => {});
+      if (!this.state.pendingBatch?.length) this.scheduleCleanup();
     }
   }
 
@@ -738,22 +804,29 @@ class VideoCaptureSession {
       translationEngine: this.state.translationEngine ?? "builtin",
       sourceLanguage: this.state.sourceLanguage ?? this.sourceLanguage,
       translationDegraded: Boolean(this.state.translationDegraded),
-      translationError: this.translationError || this.state.translationError || "",
+      translationError:
+        this.translationError || this.state.translationError || "",
       pendingBatchCount: this.state.pendingBatch?.length ?? 0,
-      records: (this.state.translationRecords ?? []).map((record) => ({ ...record })),
+      records: (this.state.translationRecords ?? []).map((record) => ({
+        ...record,
+      })),
       sessionSeconds: this.state.sessionSeconds ?? 0,
+      // 音频图已接上：页面据此才从开头放视频，之前播出的声音录不到
+      audioReady: Boolean(this.asrChunkNode),
       ...extra,
     };
   }
 
   emitState(extra) {
-    chrome.runtime.sendMessage({
-      type: "video-asr-state",
-      sessionId: this.sessionId,
-      tabId: this.tabId,
-      videoId: this.videoId,
-      state: this.snapshot(extra),
-    }).catch(() => {});
+    chrome.runtime
+      .sendMessage({
+        type: "video-asr-state",
+        sessionId: this.sessionId,
+        tabId: this.tabId,
+        videoId: this.videoId,
+        state: this.snapshot(extra),
+      })
+      .catch(() => {});
   }
 
   captureFailed(error) {
@@ -765,10 +838,7 @@ class VideoCaptureSession {
   }
 
   async startCapture() {
-    // AI 批量翻译不需要本地模型；本地引擎则和直播一样先保证模型真的可用，
-    // 避免已经开始花 ASR 费用后才发现没有译文能力。
-    if (this.state.translationEngine === "builtin") await this.ensureTranslator();
-
+    // streamId 有效期很短，和直播一样先接通回放，再等本地模型。
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         mandatory: {
@@ -784,17 +854,33 @@ class VideoCaptureSession {
     }
     this.mediaStream = stream;
     const track = stream.getAudioTracks()[0];
-    track?.addEventListener("ended", () => this.handle({ type: "audio-track-ended" }));
+    track?.addEventListener("ended", () =>
+      this.handle({ type: "audio-track-ended" }),
+    );
 
     // ADR-0001 的双链路不能合并：第一条恢复 tabCapture 静音的原声，第二条
     // 只给 ASR worklet 喂 16kHz PCM，末端用 gain(0) 保证 worklet 被拉取。
     this.playbackContext = new AudioContext();
-    if (this.playbackContext.state === "suspended") await this.playbackContext.resume();
-    this.playbackContext.createMediaStreamSource(stream).connect(this.playbackContext.destination);
+    if (this.playbackContext.state === "suspended")
+      await this.playbackContext.resume();
+    this.playbackContext
+      .createMediaStreamSource(stream)
+      .connect(this.playbackContext.destination);
+
+    // AI 批量翻译不依赖本地模型。本地引擎要在 ASR 开始计费前确认可用。
+    if (this.state.translationEngine === "builtin") {
+      await this.ensureTranslator();
+      if (this.state.status === "inactive") {
+        this.releaseTranslator();
+        return;
+      }
+    }
 
     this.asrContext = new AudioContext({ sampleRate: 16000 });
     if (this.asrContext.state === "suspended") await this.asrContext.resume();
-    await this.asrContext.audioWorklet.addModule(chrome.runtime.getURL("dist/asr-worklet.js"));
+    await this.asrContext.audioWorklet.addModule(
+      chrome.runtime.getURL("dist/asr-worklet.js"),
+    );
     if (this.state.status === "inactive") {
       this.releaseAudio();
       return;
@@ -839,7 +925,10 @@ class VideoCaptureSession {
 
   startTickTimer() {
     if (this.tickTimerId) return;
-    this.tickTimerId = setInterval(() => this.handle({ type: "tick", dtSeconds: 1 }), 1000);
+    this.tickTimerId = setInterval(
+      () => this.handle({ type: "tick", dtSeconds: 1 }),
+      1000,
+    );
   }
 
   stopTickTimer() {
@@ -851,12 +940,19 @@ class VideoCaptureSession {
   async ensureTranslator() {
     if (this.translator) return this.translator;
     if (!("Translator" in self)) {
-      throw new Error("当前浏览器不支持内置翻译。请使用 Chrome 138+ 或 Edge 148+。");
+      throw new Error(
+        "当前浏览器不支持内置翻译。请使用 Chrome 138+ 或 Edge 148+。",
+      );
     }
-    const pair = { sourceLanguage: this.sourceLanguage, targetLanguage: TARGET_LANGUAGE };
+    const pair = {
+      sourceLanguage: this.sourceLanguage,
+      targetLanguage: TARGET_LANGUAGE,
+    };
     const availability = await Translator.availability(pair);
     if (availability !== "available") {
-      throw new Error("当前语言对的本地翻译模型未就绪。请到设置页下载模型后重试。");
+      throw new Error(
+        "当前语言对的本地翻译模型未就绪。请到设置页下载模型后重试。",
+      );
     }
     this.translator = await Translator.create(pair);
     return this.translator;
@@ -875,31 +971,37 @@ class VideoCaptureSession {
       this.handle({ type: "translation-done", turnIndex, text: translation });
     } catch (error) {
       this.translationError = error?.message || "本地翻译失败。";
-      this.handle({ type: "translation-failed", error: { message: this.translationError } });
+      this.handle({
+        type: "translation-failed",
+        error: { message: this.translationError },
+      });
     }
   }
 
   requestBatchTranslation(units) {
-    chrome.runtime.sendMessage({
-      type: "video-asr-batch-translation-request",
-      sessionId: this.sessionId,
-      tabId: this.tabId,
-      videoId: this.videoId,
-      sourceLanguage: this.sourceLanguage,
-      units,
-    }).then((result) => {
-      if (!result?.ok) {
-        this.translationError = result?.error || "AI 批量翻译失败。";
+    chrome.runtime
+      .sendMessage({
+        type: "video-asr-batch-translation-request",
+        sessionId: this.sessionId,
+        tabId: this.tabId,
+        videoId: this.videoId,
+        sourceLanguage: this.sourceLanguage,
+        units,
+      })
+      .then((result) => {
+        if (!result?.ok) {
+          this.translationError = result?.error || "AI 批量翻译失败。";
+          this.emitState();
+          this.scheduleCleanup();
+          return;
+        }
+        this.completeBatchTranslation(result.data?.translations ?? []);
+      })
+      .catch((error) => {
+        this.translationError = error?.message || "AI 批量翻译失败。";
         this.emitState();
         this.scheduleCleanup();
-        return;
-      }
-      this.completeBatchTranslation(result.data?.translations ?? []);
-    }).catch((error) => {
-      this.translationError = error?.message || "AI 批量翻译失败。";
-      this.emitState();
-      this.scheduleCleanup();
-    });
+      });
   }
 
   scheduleCleanup() {
@@ -907,13 +1009,17 @@ class VideoCaptureSession {
     // content script 已收到完整记录后，offscreen 不必永久保留已结束视频的
     // AudioContext 宿主。给较长字幕的异步批量结果留足时间，之后释放账本。
     this.cleanupTimerId = setTimeout(() => {
-      if (videoSessions.get(this.sessionId) === this) videoSessions.delete(this.sessionId);
+      if (videoSessions.get(this.sessionId) === this)
+        videoSessions.delete(this.sessionId);
     }, 10 * 60_000);
   }
 
   async openSocket() {
-    if (!this.apiKey) throw new Error("尚未配置 AssemblyAI Key，请到设置页填写。");
-    const response = await fetch(TOKEN_ENDPOINT, { headers: { Authorization: this.apiKey } });
+    if (!this.apiKey)
+      throw new Error("尚未配置 AssemblyAI Key，请到设置页填写。");
+    const response = await fetch(TOKEN_ENDPOINT, {
+      headers: { Authorization: this.apiKey },
+    });
     if (!response.ok) {
       const error = new Error(`换取临时 token 失败（HTTP ${response.status}）`);
       error.authError = response.status === 401 || response.status === 403;
@@ -927,7 +1033,9 @@ class VideoCaptureSession {
       speech_model: "universal-3-5-pro",
       language_codes: JSON.stringify([this.sourceLanguage]),
     });
-    const socket = new WebSocket(`wss://streaming.assemblyai.com/v3/ws?${params.toString()}`);
+    const socket = new WebSocket(
+      `wss://streaming.assemblyai.com/v3/ws?${params.toString()}`,
+    );
     this.socket = socket;
     if (this.state.status !== "capturing") {
       this.socket = null;
@@ -970,9 +1078,11 @@ class VideoCaptureSession {
       // 新 socket 已经接管重连时，旧 socket 的 close 不得改变新连接的 reducer。
       if (!wasCurrent && this.socket) return;
       const kind = classifyAsrError(event.code);
-      this.handle(kind === "auth"
-        ? { type: "socket-error", error: { kind, code: event.code } }
-        : { type: "socket-close" });
+      this.handle(
+        kind === "auth"
+          ? { type: "socket-error", error: { kind, code: event.code } }
+          : { type: "socket-close" },
+      );
     };
   }
 

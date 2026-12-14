@@ -6,6 +6,7 @@
 // MV3 的 service worker 没有 AudioContext / getUserMedia 这些能力，
 // 必须借助一个隐藏的 offscreen 页面来处理音频，这是官方推荐的标准做法。
 
+import { videoCaptureHint } from "./core/video-capture.js";
 import {
   CHAT_API_KEY_STORAGE_KEY,
   CHAT_BASE_URL_STORAGE_KEY,
@@ -459,9 +460,28 @@ async function startVideoCapture(message, sender) {
   );
 
   await setupOffscreenDocument();
-  // 和直播一样，此调用必须保持在按钮/自动触发消息抵达 worker 的调用链中；
-  // 不把它延迟给 offscreen，否则 Chrome 会拒绝 tabCapture 权限。
-  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
+  const status = await chrome.runtime
+    .sendMessage({ target: "offscreen", type: "get-capture-status" })
+    .catch(() => null);
+  // tabCapture 按标签页互斥，直播静音或重连时仍占用原标签页。
+  // worker 重启后 capturedTabId 会丢失，确认直播仍在捕获时保守拦截。
+  if (
+    ["capturing", "idle", "reconnecting"].includes(status?.liveStatus) &&
+    (capturedTabId === tabId || capturedTabId === null)
+  ) {
+    throw new Error("直播实时正在捕获，请先停止后再开始视频流式转写。");
+  }
+
+  let streamId;
+  try {
+    // 和直播一样，此调用必须保持在按钮/自动触发消息抵达 worker 的调用链中；
+    // 不把它延迟给 offscreen，否则 Chrome 会拒绝 tabCapture 权限。
+    streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
+  } catch (error) {
+    const hint = videoCaptureHint(error?.message ?? String(error));
+    if (hint) throw new Error(hint);
+    throw error;
+  }
   const sessionId = createVideoSessionId(tabId, videoId);
   videoCaptureSessions.set(tabId, { sessionId, videoId });
   refreshUpdateCaptureStatus();

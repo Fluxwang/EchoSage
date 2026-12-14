@@ -1,4 +1,15 @@
 (() => {
+  // core/video-capture.js
+  function videoCaptureHint(message) {
+    if (message.includes("Extension has not been invoked for the current page")) {
+      return "Chrome \u9700\u8981\u4F60\u5148\u5728\u5F53\u524D\u6807\u7B7E\u9875\u70B9\u51FB\u5DE5\u5177\u680F\u7684 EchoSage \u56FE\u6807\uFF0C\u518D\u5F00\u59CB\u6D41\u5F0F\u8F6C\u5199\u3002\u4E5F\u53EF\u4EE5\u76F4\u63A5\u4ECE\u6269\u5C55\u5F39\u7A97\u7684\u300C\u89C6\u9891\u5B57\u5E55\u300D\u4E2D\u5F00\u59CB\u3002";
+    }
+    if (message.includes("Cannot capture a tab with an active stream")) {
+      return "\u8BE5\u6807\u7B7E\u9875\u5DF2\u88AB\u6355\u83B7\uFF0C\u8BF7\u5148\u505C\u6B62\u5DF2\u6709\u8F6C\u5199\u3002\u82E5\u4ECD\u5931\u8D25\uFF0C\u8BF7\u5237\u65B0\u9875\u9762\u540E\u91CD\u8BD5\u3002";
+    }
+    return null;
+  }
+
   // shared/settings.js
   var STORAGE_KEY = "assemblyaiApiKey";
   var TRIGGER_STORAGE_KEY = "translateTrigger";
@@ -539,7 +550,18 @@ ${JSON.stringify(units.map(({ text }) => text))}`
       message.translationEngine ?? stored[VIDEO_TRANSLATION_ENGINE_STORAGE_KEY]
     );
     await setupOffscreenDocument();
-    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
+    const status = await chrome.runtime.sendMessage({ target: "offscreen", type: "get-capture-status" }).catch(() => null);
+    if (["capturing", "idle", "reconnecting"].includes(status?.liveStatus) && (capturedTabId === tabId || capturedTabId === null)) {
+      throw new Error("\u76F4\u64AD\u5B9E\u65F6\u6B63\u5728\u6355\u83B7\uFF0C\u8BF7\u5148\u505C\u6B62\u540E\u518D\u5F00\u59CB\u89C6\u9891\u6D41\u5F0F\u8F6C\u5199\u3002");
+    }
+    let streamId;
+    try {
+      streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
+    } catch (error) {
+      const hint = videoCaptureHint(error?.message ?? String(error));
+      if (hint) throw new Error(hint);
+      throw error;
+    }
     const sessionId = createVideoSessionId(tabId, videoId);
     videoCaptureSessions.set(tabId, { sessionId, videoId });
     refreshUpdateCaptureStatus();

@@ -34,6 +34,7 @@ import { renderCaptionRows, renderRewriteOutput, renderSummaryList } from "./sid
   let streamingSessionId = "";
   let streamingStatus = "inactive";
   let streamingStopRequested = false;
+  let rewindHold = null;
   let playbackState = createPlaybackState();
   let currentCueIndex = -1;
   let sidepanelOpen = false;
@@ -560,6 +561,27 @@ import { renderCaptionRows, renderRewriteOutput, renderSummaryList } from "./sid
     return Number.isFinite(video?.currentTime) ? video.currentTime : 0;
   }
 
+  // 中途开启流式转写时先暂停并跳回开头，等 offscreen 的音频链路真正接上
+  // 再播放：tabCapture 只录得到接上之后的声音，开头先播掉就再也转写不到；
+  // 字幕时间轴也是按到达时的 videoTime() 推算的，从 0 开始才对得上。
+  function holdAtStart(video) {
+    if (!video) return null;
+    const hold = { video, resumeTime: video.currentTime, wasPlaying: !video.paused };
+    video.pause();
+    video.currentTime = 0;
+    return hold;
+  }
+
+  // restart=true：音频链路已就绪，从头播放；false：启动失败/取消，
+  // 恢复到用户原来的位置和播放状态。
+  function releaseHold(restart) {
+    const hold = rewindHold;
+    rewindHold = null;
+    if (!hold?.video.isConnected) return;
+    hold.video.currentTime = restart ? 0 : hold.resumeTime;
+    if (restart || hold.wasPlaying) hold.video.play().catch(() => {});
+  }
+
   function streamIsActive() {
     return ["connecting", "capturing", "idle", "reconnecting", "stopping"].includes(streamingStatus);
   }
@@ -649,6 +671,7 @@ import { renderCaptionRows, renderRewriteOutput, renderSummaryList } from "./sid
     updateRows(root);
     setStatus(root, "正在建立视频流式转写…");
     publishState();
+    rewindHold = holdAtStart(activeVideoElement());
     try {
       const data = await request({
         type: "start-video-capture",
@@ -670,6 +693,7 @@ import { renderCaptionRows, renderRewriteOutput, renderSummaryList } from "./sid
       render();
     } catch (error) {
       if (activeVideoId !== requestedVideoId) return;
+      releaseHold(false);
       streamingStatus = "inactive";
       translationPending = false;
       setStatus(root, `无法启动流式转写：${error.message}`);
@@ -700,6 +724,8 @@ import { renderCaptionRows, renderRewriteOutput, renderSummaryList } from "./sid
     const state = message.state;
     if (!state) return;
     streamingSessionId ||= message.sessionId;
+    if (rewindHold && state.ended) releaseHold(false);
+    else if (rewindHold && state.audioReady) releaseHold(true);
     streamingStatus = state.status || streamingStatus;
     streamingTranslationEngine = state.translationEngine || streamingTranslationEngine;
     captionSource = "streaming";
@@ -964,6 +990,7 @@ import { renderCaptionRows, renderRewriteOutput, renderSummaryList } from "./sid
       streamingSessionId = "";
       streamingStatus = "inactive";
       streamingStopRequested = false;
+      rewindHold = null; // 属于上一个视频，不再碰它的播放状态
       streamingTranslationEngine = null;
       videoTranslationEngineOverride = null;
       resetGeneratedContent();
@@ -1043,6 +1070,7 @@ import { renderCaptionRows, renderRewriteOutput, renderSummaryList } from "./sid
 
   setInterval(refresh, 1200);
   setInterval(sampleVideoPlayback, 250);
-  window.addEventListener("unload", () => setPagePush(false));
+  // TikTok 的 Permissions-Policy 禁用了 unload，改在页面隐藏离开时停止推送。
+  window.addEventListener("pagehide", () => setPagePush(false));
   refresh();
 })();
